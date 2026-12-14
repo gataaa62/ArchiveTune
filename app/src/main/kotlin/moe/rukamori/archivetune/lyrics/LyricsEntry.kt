@@ -14,6 +14,7 @@ data class WordTimestamp(
     val startTime: Double,
     val endTime: Double,
     val isBackground: Boolean = false,
+    val colorArgb: Long? = null,
 )
 
 data class LyricsEntry(
@@ -30,6 +31,7 @@ data class LyricsEntry(
     val isRtl: Boolean? = null,
     val romanizedTextFlow: MutableStateFlow<String?> = MutableStateFlow(null),
     val singers: List<String> = emptyList(),
+    val colorArgb: Long? = null,
 ) : Comparable<LyricsEntry> {
     override fun compareTo(other: LyricsEntry): Int = (time - other.time).toInt()
 
