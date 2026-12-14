@@ -25,6 +25,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -438,15 +439,31 @@ fun LyricsV2(
         }
         if (matchEnhancedBounce) {
             // Same scroll spec the Enhanced renderer passes to accompanist.
-            listState.animateScrollToItem(
-                index = currentLineIndex,
-                scrollOffset = -targetOffset,
-                animationSpec =
-                    tween<Float>(
-                        durationMillis = 700,
-                        easing = CubicBezierEasing(0.2f, 0f, 0f, 1f),
-                    ),
-            )
+            // LazyListState.animateScrollToItem has no animationSpec parameter,
+            // so scroll by the computed delta when the target line is visible
+            // (the usual line-advance case) and fall back to the default
+            // animateScrollToItem when it is not.
+            val itemInfo =
+                listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentLineIndex }
+            if (itemInfo != null) {
+                val delta =
+                    itemInfo.offset - (listState.layoutInfo.viewportStartOffset + targetOffset)
+                if (delta != 0) {
+                    listState.animateScrollBy(
+                        value = delta.toFloat(),
+                        animationSpec =
+                            tween<Float>(
+                                durationMillis = 700,
+                                easing = CubicBezierEasing(0.2f, 0f, 0f, 1f),
+                            ),
+                    )
+                }
+            } else {
+                listState.animateScrollToItem(
+                    index = currentLineIndex,
+                    scrollOffset = -targetOffset,
+                )
+            }
         } else {
             listState.animateScrollToItem(
                 index = currentLineIndex,
@@ -773,12 +790,12 @@ fun LyricsV2(
                         },
                     animationSpec =
                         if (matchEnhancedBounce) {
-                            tween(
+                            tween<Float>(
                                 durationMillis = if (isActive) 600 else 300,
                                 easing = if (isActive) LinearOutSlowInEasing else EaseInOut,
                             )
                         } else {
-                            MaterialTheme.motionScheme.defaultSpatialSpec()
+                            MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
                         },
                     label = "v2LineScale",
                 )
