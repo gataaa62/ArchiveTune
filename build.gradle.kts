@@ -41,3 +41,17 @@ subprojects {
         }
     }
 }
+
+// Apply local TTML color patch to the lyrics submodule (fork CI build).
+run {
+    val patch = file("patches/lyrics-ttml-color.patch")
+    val lyricsDir = file("lyrics")
+    if (patch.exists() && lyricsDir.exists()) {
+        val check = ProcessBuilder("git", "-C", lyricsDir.absolutePath, "apply", "--check", patch.absolutePath)
+            .redirectErrorStream(true).start()
+        if (check.waitFor() == 0) {
+            ProcessBuilder("git", "-C", lyricsDir.absolutePath, "apply", patch.absolutePath)
+                .redirectErrorStream(true).start().waitFor()
+        }
+    }
+}

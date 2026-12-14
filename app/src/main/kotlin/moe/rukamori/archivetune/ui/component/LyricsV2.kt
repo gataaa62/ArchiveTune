@@ -879,7 +879,8 @@ fun LyricsV2(
                             LyricsLineLrcBounce(
                                 text = item.text,
                                 isActive = isActive,
-                                textColor = textColor.copy(alpha = if (isActive) 1f else 0.52f),
+                                textColor = (item.colorArgb?.let { Color(it) } ?: textColor)
+                                    .copy(alpha = if (isActive) 1f else 0.52f),
                                 fontSize = lyricsTextSize,
                                 lineSpacing = lyricsLineSpacing,
                                 isAllBackground = isAllBackground,
@@ -898,7 +899,8 @@ fun LyricsV2(
                                         lineHeight = (lyricsTextSize * lyricsLineSpacing).sp,
                                         fontFamily = lyricsFontFamily ?: MaterialTheme.typography.headlineMedium.fontFamily,
                                     ),
-                                color = textColor.copy(alpha = if (isActive) 1f else 0.52f),
+                                color = (item.colorArgb?.let { Color(it) } ?: textColor)
+                                    .copy(alpha = if (isActive) 1f else 0.52f),
                                 textAlign = textAlign,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -1355,6 +1357,9 @@ private fun AnimatedWordV2(
     val glowAlpha = if (isWordActive) glowProgress * 0.45f * glowFactor else 0f
     val glowRadius = if (isWordActive) glowProgress * 12f * glowFactor else 0f
 
+    // tts:color from TTML wins over the theme text color; alpha handling below
+    // keeps the karaoke dim/fill behaviour in that color.
+    val wordColor = word.colorArgb?.let { Color(it) } ?: textColor
     val actualFontSize = if (isBackground) fontSize * 0.85f else fontSize
     val fontWeight = V2LyricFontWeight
     val glowPadding = 10.dp
@@ -1398,7 +1403,7 @@ private fun AnimatedWordV2(
                     lineHeight = (actualFontSize * 1.35f).sp,
                     fontFamily = lyricsFontFamily ?: MaterialTheme.typography.headlineMedium.fontFamily,
                 ),
-            color = textColor.copy(alpha = if (isBackground) inactiveAlpha * 0.7f else inactiveAlpha),
+            color = wordColor.copy(alpha = if (isBackground) inactiveAlpha * 0.7f else inactiveAlpha),
             modifier = Modifier.padding(glowPadding),
         )
 
@@ -1416,7 +1421,7 @@ private fun AnimatedWordV2(
                         shadow =
                             if (glowAlpha > 0f) {
                                 Shadow(
-                                    color = textColor.copy(alpha = glowAlpha),
+                                    color = wordColor.copy(alpha = glowAlpha),
                                     offset = Offset.Zero,
                                     blurRadius = glowRadius.coerceAtLeast(1f),
                                 )
@@ -1425,7 +1430,7 @@ private fun AnimatedWordV2(
                             },
                     ),
                 color =
-                    textColor.copy(
+                    wordColor.copy(
                         alpha = if (isBackground) 0.75f else 1f,
                     ),
                 modifier =

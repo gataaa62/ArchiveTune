@@ -39,6 +39,7 @@ data class PreparedLyricsWord(
     val text: String,
     val startMs: Long,
     val endMs: Long,
+    val colorArgb: Long? = null,
 )
 
 @Immutable
@@ -69,6 +70,7 @@ data class PreparedLyricsLine(
     val romanizedText: String?,
     val phonetics: ImmutableList<PreparedLyricsPhonetic>,
     val isInstrumental: Boolean,
+    val colorArgb: Long? = null,
 )
 
 @Immutable
@@ -94,6 +96,13 @@ data class PreparedLyrics(
     val preferences: LyricsRenderingPreferences,
 ) {
     val hasTranslations: Boolean = lines.any { !it.translation.isNullOrBlank() }
+
+    val hasColors: Boolean =
+        lines.any { line ->
+            line.colorArgb != null ||
+                line.main.words.any { it.colorArgb != null } ||
+                line.backgrounds.any { track -> track.words.any { it.colorArgb != null } }
+        }
 
     val showsSingerNames: Boolean =
         lines.any { it.singers.isNotEmpty() } &&

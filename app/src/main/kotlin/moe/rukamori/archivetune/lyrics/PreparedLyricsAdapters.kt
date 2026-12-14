@@ -45,6 +45,7 @@ fun PreparedLyrics.toLyricsEntries(): List<LyricsEntry> =
             isRtl = line.direction == LyricsTextDirection.RTL,
             romanizedTextFlow = MutableStateFlow(line.romanizedText),
             singers = line.singers,
+            colorArgb = line.colorArgb,
         )
     }
 
@@ -54,6 +55,7 @@ private fun PreparedLyricsWord.toWordTimestamp(isBackground: Boolean = false): W
         startTime = startMs / MILLIS_PER_SECOND,
         endTime = endMs / MILLIS_PER_SECOND,
         isBackground = isBackground,
+        colorArgb = colorArgb,
     )
 
 private const val MILLIS_PER_SECOND = 1000.0

@@ -438,6 +438,7 @@ object LyricsUtils {
                                 startTime = word.startTime * scale,
                                 endTime = word.endTime * scale,
                                 isBackground = word.isBackground,
+                                colorArgb = word.colorArgb,
                             )
                         }.takeIf { it.isNotEmpty() }
 
@@ -450,6 +451,7 @@ object LyricsUtils {
                     providerRomanizedWords = line.providerRomanizedWords,
                     providerRomanizedLanguage = line.providerRomanizedLanguage,
                     providerTranslationText = line.providerTranslationText,
+                    colorArgb = line.colorArgb,
                 )
             }.sorted()
     }

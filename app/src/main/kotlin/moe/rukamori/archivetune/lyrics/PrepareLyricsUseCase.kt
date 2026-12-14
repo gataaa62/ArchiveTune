@@ -167,6 +167,7 @@ class PrepareLyricsUseCase
                 romanizedText = lineRomanization,
                 phonetics = ImmutableList.copyOf(phonetics),
                 isInstrumental = false,
+                colorArgb = colorArgb,
             )
         }
 
@@ -295,7 +296,7 @@ class PrepareLyricsUseCase
                     ImmutableList.copyOf(
                         segments.mapNotNull { segment ->
                             segment.timing?.let { timing ->
-                                PreparedLyricsWord(segment.text, timing.startMs, timing.endMs)
+                                PreparedLyricsWord(segment.text, timing.startMs, timing.endMs, segment.colorArgb)
                             }
                         },
                     ),

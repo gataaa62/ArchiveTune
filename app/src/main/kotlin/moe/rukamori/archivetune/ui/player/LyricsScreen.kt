@@ -1427,7 +1427,12 @@ private fun LyricsContent(
     backdropHazeState: HazeState,
     modifier: Modifier = Modifier,
 ) {
-    when (lyricsMode) {
+    // The Enhanced renderer (accompanist) has no per-word color support, so
+    // TTML lyrics carrying tts:color are shown with the V2 renderer instead.
+    val hasColors =
+        (lyricsState as? LyricsRenderScreenState.Success)?.lyrics?.hasColors == true
+    val effectiveMode = if (hasColors) LyricsMode.V2 else lyricsMode
+    when (effectiveMode) {
         LyricsMode.V2 -> {
             if (lyricsState is LyricsRenderScreenState.Loading) {
                 val lyricsFontFamily = rememberArchiveTuneLyricsFontFamily()
