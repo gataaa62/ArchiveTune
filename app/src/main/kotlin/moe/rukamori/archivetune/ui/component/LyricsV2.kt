@@ -15,8 +15,12 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -158,6 +162,16 @@ private val V2SingerLaneHeight = 22.dp
 private val V2SingerBubbleGap = 2.dp
 private val V2LyricFontWeight = FontWeight.Bold
 private const val V2InactiveLineScale = 0.95f
+
+// Enhanced (accompanist) bounce values, used when colored lyrics are forced
+// into V2 while the user's normal renderer is Enhanced, so the bounce matches
+// uncolored lyrics: unfocused lines sit at 0.98 scale (600ms LinearOutSlowIn
+// in, 300ms EaseInOut out, origin at the line's bottom edge), and each sung
+// unit starts 4px below its place and rises into it over 700ms with a
+// quadratic ease-out (no scale for CJK; a swell for long Latin words).
+private const val ENHANCED_INACTIVE_LINE_SCALE = 0.98f
+private const val ENHANCED_LIFT_PX = 4f
+private const val ENHANCED_LIFT_DURATION_MS = 700f
 private const val V2RomanizationScale = 0.5f
 private const val V2TranslationScale = 0.56f
 private const val V2SupplementaryLineHeight = 1.3f
@@ -209,6 +223,7 @@ fun LyricsV2(
     textColorOverride: Color? = null,
     lyricsLineBlurOverride: Boolean? = null,
     backdropHazeState: HazeState = rememberHazeState(),
+    matchEnhancedBounce: Boolean = false,
     lyricsRenderViewModel: LyricsRenderViewModel = hiltViewModel(),
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
@@ -405,7 +420,7 @@ fun LyricsV2(
     }
 
     // Auto-scroll to active line
-    LaunchedEffect(currentLineIndex, isManualScrolling, lyricsScroll) {
+    LaunchedEffect(currentLineIndex, isManualScrolling, lyricsScroll, matchEnhancedBounce) {
         if (!lyricsScroll || isManualScrolling || !isSynced) return@LaunchedEffect
         if (currentLineIndex < 0 || currentLineIndex >= entriesWithWords.size) return@LaunchedEffect
 
@@ -421,10 +436,23 @@ fun LyricsV2(
                 0,
             )
         }
-        listState.animateScrollToItem(
-            index = currentLineIndex,
-            scrollOffset = -targetOffset,
-        )
+        if (matchEnhancedBounce) {
+            // Same scroll spec the Enhanced renderer passes to accompanist.
+            listState.animateScrollToItem(
+                index = currentLineIndex,
+                scrollOffset = -targetOffset,
+                animationSpec =
+                    tween<Float>(
+                        durationMillis = 700,
+                        easing = CubicBezierEasing(0.2f, 0f, 0f, 1f),
+                    ),
+            )
+        } else {
+            listState.animateScrollToItem(
+                index = currentLineIndex,
+                scrollOffset = -targetOffset,
+            )
+        }
     }
 
     BackHandler(enabled = isSelectionModeActive) {
@@ -737,8 +765,21 @@ fun LyricsV2(
                     label = "v2LyricBlur",
                 )
                 val animatedLineScale by androidx.compose.animation.core.animateFloatAsState(
-                    targetValue = if (isActive) 1f else V2InactiveLineScale,
-                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+                    targetValue =
+                        when {
+                            isActive -> 1f
+                            matchEnhancedBounce -> ENHANCED_INACTIVE_LINE_SCALE
+                            else -> V2InactiveLineScale
+                        },
+                    animationSpec =
+                        if (matchEnhancedBounce) {
+                            tween(
+                                durationMillis = if (isActive) 600 else 300,
+                                easing = if (isActive) LinearOutSlowInEasing else EaseInOut,
+                            )
+                        } else {
+                            MaterialTheme.motionScheme.defaultSpatialSpec()
+                        },
                     label = "v2LineScale",
                 )
                 val animatedLineAlpha by androidx.compose.animation.core.animateFloatAsState(
@@ -754,13 +795,14 @@ fun LyricsV2(
                 val lineIsRtl = remember(item) { item.isRtlLine() }
                 val lineLayoutDirection = if (lineIsRtl) LayoutDirection.Rtl else baseLayoutDirection
                 val lineTransformOrigin =
-                    remember(lineAlignment, lineLayoutDirection) {
+                    remember(lineAlignment, lineLayoutDirection, matchEnhancedBounce) {
                         val side =
                             lyricsSingerSide(
                                 alignment = lineAlignment,
                                 startIsRight = lineLayoutDirection == LayoutDirection.Rtl,
                             )
-                        TransformOrigin((side.bias + 1f) / 2f, 0.5f)
+                        // Enhanced scales about the line's bottom edge; V2 about its center.
+                        TransformOrigin((side.bias + 1f) / 2f, if (matchEnhancedBounce) 1f else 0.5f)
                     }
 
                 CompositionLocalProvider(LocalLayoutDirection provides lineLayoutDirection) {
@@ -874,6 +916,7 @@ fun LyricsV2(
                                 bounceFactor = bounceFactor,
                                 glowFactor = glowFactor,
                                 fillTransitionWidth = fillTransitionWidth,
+                                matchEnhancedBounce = matchEnhancedBounce,
                             )
                         } else if (isSynced) {
                             LyricsLineLrcBounce(
@@ -886,7 +929,9 @@ fun LyricsV2(
                                 isAllBackground = isAllBackground,
                                 lyricsFontFamily = lyricsFontFamily,
                                 textAlign = textAlign,
-                                bounceFactor = if (lrcBounceEnabled) bounceFactor else 0f,
+                                // Enhanced line-synced lyrics have no per-word bounce,
+                                // only the line focus scale above.
+                                bounceFactor = if (lrcBounceEnabled && !matchEnhancedBounce) bounceFactor else 0f,
                             )
                         } else {
                             Text(
@@ -1197,6 +1242,7 @@ private fun LyricsLineV2(
     bounceFactor: Float,
     glowFactor: Float,
     fillTransitionWidth: Float,
+    matchEnhancedBounce: Boolean,
 ) {
     val arrangement =
         when (textAlign) {
@@ -1247,6 +1293,7 @@ private fun LyricsLineV2(
                     bounceFactor = bounceFactor,
                     glowFactor = glowFactor,
                     fillTransitionWidth = fillTransitionWidth,
+                    matchEnhancedBounce = matchEnhancedBounce,
                 )
             }
         }
@@ -1289,6 +1336,7 @@ private fun LyricsLineV2(
                     bounceFactor = bounceFactor,
                     glowFactor = glowFactor,
                     fillTransitionWidth = fillTransitionWidth,
+                    matchEnhancedBounce = matchEnhancedBounce,
                 )
             }
         }
@@ -1314,6 +1362,7 @@ private fun AnimatedWordV2(
     bounceFactor: Float,
     glowFactor: Float,
     fillTransitionWidth: Float,
+    matchEnhancedBounce: Boolean,
 ) {
     val wordStartMs = (word.startTime * 1000).roundToLong()
     val wordEndMs = (word.endTime * 1000).roundToLong()
@@ -1332,9 +1381,36 @@ private fun AnimatedWordV2(
         }
 
     // ── Bounce and Float animation ──
-    // Subtle scale up peaking halfway through the word. Exact timing sync!
+    // V2: subtle scale up peaking halfway through the word, floating above the
+    // line. Enhanced (accompanist) instead keeps CJK units unscaled and lets
+    // each unit rise 4px into place over 700ms from its start (it sits 4px
+    // low before that); long Latin words additionally swell. The Enhanced
+    // values are raw pixels, not dp.
     val sinProgress = kotlin.math.sin(progress * kotlin.math.PI).toFloat()
-    val wordScale = 1f + (0.015f * bounceFactor * sinProgress)
+    val enhancedLiftProgress =
+        ((currentPositionMs - wordStartMs).toFloat() / ENHANCED_LIFT_DURATION_MS).coerceIn(0f, 1f)
+    val enhancedLiftPx =
+        ENHANCED_LIFT_PX * (1f - enhancedLiftProgress) * (1f - enhancedLiftProgress)
+    val isLatinWord =
+        word.text.any { ch ->
+            ch in 'A'..'Z' || ch in 'a'..'z' || ch.code in 0x00C0..0x024F || ch.code in 0x1E00..0x1EFF
+        }
+    val enhancedSwellScale =
+        if (matchEnhancedBounce && isLatinWord && word.text.length >= 2 && wordDuration >= 1000L) {
+            val intensity = ((wordDuration - 200f * word.text.length) / 1000f).coerceIn(0f, 1f)
+            val swellProgress =
+                ((currentPositionMs - wordStartMs).toFloat() / (wordDuration * 0.8f)).coerceIn(0f, 1f)
+            // Newton swell through (0,0), (0.5, 0.1*intensity), (1,0).
+            1f + 4f * (0.1f * intensity) * swellProgress * (1f - swellProgress)
+        } else {
+            1f
+        }
+    val wordScale =
+        if (matchEnhancedBounce) {
+            enhancedSwellScale
+        } else {
+            1f + (0.015f * bounceFactor * sinProgress)
+        }
 
     // Float is only applied when the word is actively sung, making it pop from the line.
     // We use animateFloatAsState so that when it finishes (and drops to 0f),
@@ -1387,9 +1463,14 @@ private fun AnimatedWordV2(
                     }
                 }.graphicsLayer {
                     clip = false
-                    translationY = floatOffset * density
+                    // Enhanced lift is already in pixels; V2 float is in dp.
+                    translationY = if (matchEnhancedBounce) enhancedLiftPx else floatOffset * density
                     scaleX = wordScale
                     scaleY = wordScale
+                    if (matchEnhancedBounce) {
+                        // Enhanced swells about the baseline, not the center.
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                    }
                 },
     ) {
         // Layer 1: Base text (always dimmed)

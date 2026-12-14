@@ -1429,9 +1429,12 @@ private fun LyricsContent(
 ) {
     // The Enhanced renderer (accompanist) has no per-word color support, so
     // TTML lyrics carrying tts:color are shown with the V2 renderer instead.
+    // When that switch is forced (the user's normal mode is Enhanced), V2
+    // reproduces the Enhanced bounce so colored lyrics move like normal ones.
     val hasColors =
         (lyricsState as? LyricsRenderScreenState.Success)?.lyrics?.hasColors == true
     val effectiveMode = if (hasColors) LyricsMode.V2 else lyricsMode
+    val matchEnhancedBounce = hasColors && lyricsMode == LyricsMode.ENHANCED
     when (effectiveMode) {
         LyricsMode.V2 -> {
             if (lyricsState is LyricsRenderScreenState.Loading) {
@@ -1461,6 +1464,7 @@ private fun LyricsContent(
                     sourceLabel = sourceLabel,
                     textColorOverride = textColor,
                     backdropHazeState = backdropHazeState,
+                    matchEnhancedBounce = matchEnhancedBounce,
                 )
             }
         }
