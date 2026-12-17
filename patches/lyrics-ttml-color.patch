@@ -1,5 +1,5 @@
 diff --git a/betterlyrics/src/main/kotlin/moe/koiverse/rukamori/betterlyrics/TTMLParser.kt b/betterlyrics/src/main/kotlin/moe/koiverse/rukamori/betterlyrics/TTMLParser.kt
-index 10d82ae..96157fd 100644
+index 10d82ae..af8bef6 100644
 --- a/betterlyrics/src/main/kotlin/moe/koiverse/rukamori/betterlyrics/TTMLParser.kt
 +++ b/betterlyrics/src/main/kotlin/moe/koiverse/rukamori/betterlyrics/TTMLParser.kt
 @@ -29,6 +29,7 @@ object TTMLParser {
@@ -42,7 +42,39 @@ index 10d82ae..96157fd 100644
      )
  
      private data class AgentDeclaration(
-@@ -191,6 +196,7 @@ object TTMLParser {
+@@ -79,6 +84,17 @@ object TTMLParser {
+         val type: TtmlAgentType,
+     )
+ 
++    /**
++     * A `<style>` definition from the head's `<styling>`: its colour (already
++     * flattened to one ARGB — a `muse:gradient` definition keeps only its
++     * first colour, as lines here carry a single colour) and the definition
++     * it in turn references, if any.
++     */
++    private data class StyleDefinition(
++        val colorArgb: Long?,
++        val ref: String?,
++    )
++
+     private data class ParagraphContent(
+         val main: RawTrack,
+         val backgrounds: List<RawTrack>,
+@@ -152,9 +168,10 @@ object TTMLParser {
+                 body?.attribute("end")?.let { parseTime(it, timingContext) }
+                     ?: body?.attribute("dur")?.let { parseTime(it, timingContext) }?.let(bodyStartMs::plus)
+             val declaredAgents = parseAgents(root)
+-            val headRomanizations = parseHeadTracks(root, "transliteration", timingContext)
+-            val headTranslations = parseHeadTracks(root, "translation", timingContext)
+-            val rawLines = parseRawLines(root, timingContext, headTranslations, headRomanizations)
++            val styles = parseStyleDefinitions(root)
++            val headRomanizations = parseHeadTracks(root, "transliteration", timingContext, styles)
++            val headTranslations = parseHeadTracks(root, "translation", timingContext, styles)
++            val rawLines = parseRawLines(root, timingContext, headTranslations, headRomanizations, styles)
+             if (rawLines.isEmpty()) throw TtmlParseException(TtmlParseFailure.MISSING_LINES)
+ 
+             val agents = resolveUnknownAgents(declaredAgents, rawLines)
+@@ -191,6 +208,7 @@ object TTMLParser {
                                  text = segment.text,
                                  startTime = timing.startMs / MILLIS_PER_SECOND,
                                  endTime = timing.endMs / MILLIS_PER_SECOND,
@@ -50,7 +82,7 @@ index 10d82ae..96157fd 100644
                              )
                          }
                      }
-@@ -203,6 +209,7 @@ object TTMLParser {
+@@ -203,6 +221,7 @@ object TTMLParser {
                                      startTime = timing.startMs / MILLIS_PER_SECOND,
                                      endTime = timing.endMs / MILLIS_PER_SECOND,
                                      isBackground = true,
@@ -58,7 +90,7 @@ index 10d82ae..96157fd 100644
                                  )
                              }
                          }
-@@ -224,6 +231,7 @@ object TTMLParser {
+@@ -224,6 +243,7 @@ object TTMLParser {
                              ?.takeIf { words -> words.isNotEmpty() },
                      providerRomanizedLanguage = romanization?.language,
                      providerTranslationText = line.translations.firstOrNull()?.text?.normalizedText(),
@@ -66,15 +98,87 @@ index 10d82ae..96157fd 100644
                  )
              }
  
-@@ -402,6 +410,7 @@ object TTMLParser {
+@@ -353,6 +373,7 @@ object TTMLParser {
+         root: Element,
+         containerName: String,
+         timingContext: TimingContext,
++        styles: Map<String, StyleDefinition>,
+     ): Map<String, List<RawTrack>> {
+         val result = linkedMapOf<String, MutableList<RawTrack>>()
+         root.descendantElements()
+@@ -363,7 +384,7 @@ object TTMLParser {
+                     .filter { it.hasLocalName("text") }
+                     .forEach textLoop@{ textElement ->
+                         val lineKey = textElement.attribute("for")?.removePrefix("#") ?: return@textLoop
+-                        val track = parseGenericTrack(textElement, language, timingContext)
++                        val track = parseGenericTrack(textElement, language, timingContext, styles)
+                         if (track.text.isNotBlank()) {
+                             result.getOrPut(lineKey) { mutableListOf() } += track
+                         }
+@@ -377,11 +398,12 @@ object TTMLParser {
+         timingContext: TimingContext,
+         headTranslations: Map<String, List<RawTrack>>,
+         headRomanizations: Map<String, List<RawTrack>>,
++        styles: Map<String, StyleDefinition>,
+     ): List<RawLine> =
+         root.descendantElements()
+             .filter { it.hasLocalName("p") }
+             .mapIndexedNotNull { index, paragraph ->
+-                val content = parseParagraphContent(paragraph, timingContext)
++                val content = parseParagraphContent(paragraph, timingContext, styles)
+                 val key = (paragraph.attribute("key") ?: paragraph.attribute("id"))?.removePrefix("#")
+                 val mainText = content.main.text.normalizedEdgeWhitespace()
+                 val visibleText =
+@@ -402,6 +424,7 @@ object TTMLParser {
                              ?.filter(String::isNotEmpty)
                              ?.distinct()
                              .orEmpty(),
-+                    colorArgb = paragraph.inheritedColorArgb(),
++                    colorArgb = paragraph.inheritedColorArgb(styles),
                      main = content.main.copy(text = mainText),
                      backgrounds = content.backgrounds,
                      translations = content.translations + key?.let(headTranslations::get).orEmpty(),
-@@ -474,7 +483,15 @@ object TTMLParser {
+@@ -412,6 +435,7 @@ object TTMLParser {
+     private fun parseParagraphContent(
+         paragraph: Element,
+         timingContext: TimingContext,
++        styles: Map<String, StyleDefinition>,
+     ): ParagraphContent {
+         val paragraphLanguage = paragraph.inheritedAttribute("lang")
+         val main = TrackBuilder(paragraphLanguage)
+@@ -428,10 +452,10 @@ object TTMLParser {
+                     val element = node as Element
+                     if (!element.hasLocalName("span")) continue
+                     when (element.attribute("role")?.lowercase()) {
+-                        "x-bg" -> backgrounds += parseGenericTrack(element, paragraphLanguage, timingContext)
+-                        "x-translation" -> translations += parseGenericTrack(element, paragraphLanguage, timingContext)
+-                        "x-roman" -> romanizations += parseGenericTrack(element, paragraphLanguage, timingContext)
+-                        else -> parseMainSpan(element, main, backgrounds, translations, romanizations, timingContext)
++                        "x-bg" -> backgrounds += parseGenericTrack(element, paragraphLanguage, timingContext, styles)
++                        "x-translation" -> translations += parseGenericTrack(element, paragraphLanguage, timingContext, styles)
++                        "x-roman" -> romanizations += parseGenericTrack(element, paragraphLanguage, timingContext, styles)
++                        else -> parseMainSpan(element, main, backgrounds, translations, romanizations, timingContext, styles)
+                     }
+                 }
+             }
+@@ -452,13 +476,14 @@ object TTMLParser {
+         translations: MutableList<RawTrack>,
+         romanizations: MutableList<RawTrack>,
+         timingContext: TimingContext,
++        styles: Map<String, StyleDefinition>,
+     ) {
+         val directSpanChildren = element.directChildElements().filter { it.hasLocalName("span") }
+         directSpanChildren.forEach { child ->
+             when (child.attribute("role")?.lowercase()) {
+-                "x-bg" -> backgrounds += parseGenericTrack(child, main.language, timingContext)
+-                "x-translation" -> translations += parseGenericTrack(child, main.language, timingContext)
+-                "x-roman" -> romanizations += parseGenericTrack(child, main.language, timingContext)
++                "x-bg" -> backgrounds += parseGenericTrack(child, main.language, timingContext, styles)
++                "x-translation" -> translations += parseGenericTrack(child, main.language, timingContext, styles)
++                "x-roman" -> romanizations += parseGenericTrack(child, main.language, timingContext, styles)
+             }
+         }
+         val mainSpanChildren = directSpanChildren.filterNot { it.hasSupplementaryRole() }
+@@ -474,7 +499,15 @@ object TTMLParser {
                      element.directText()
                  }
              if (text.isNotEmpty()) {
@@ -85,33 +189,68 @@ index 10d82ae..96157fd 100644
 +                        beginMs = beginMs,
 +                        endMs = endMs,
 +                        durationMs = durationMs,
-+                        colorArgb = element.inheritedColorArgb(),
++                        colorArgb = element.inheritedColorArgb(styles),
 +                    ),
 +                )
              }
              return
          }
-@@ -507,7 +524,7 @@ object TTMLParser {
+@@ -488,7 +521,7 @@ object TTMLParser {
+                     val child = node as Element
+                     if (!child.hasLocalName("span")) continue
+                     if (!child.hasSupplementaryRole()) {
+-                        parseMainSpan(child, main, backgrounds, translations, romanizations, timingContext)
++                        parseMainSpan(child, main, backgrounds, translations, romanizations, timingContext, styles)
+                     }
+                 }
+             }
+@@ -499,21 +532,23 @@ object TTMLParser {
+         element: Element,
+         inheritedLanguage: String?,
+         timingContext: TimingContext,
++        styles: Map<String, StyleDefinition>,
+     ): RawTrack {
+         val language = element.attribute("lang") ?: inheritedLanguage
+         val builder = TrackBuilder(language)
+-        parseGenericNodes(element, builder, timingContext, includeElementTiming = true)
++        parseGenericNodes(element, builder, timingContext, styles, includeElementTiming = true)
+         return builder.build(
              beginMs = element.attribute("begin")?.let { parseTime(it, timingContext) },
              endMs = element.attribute("end")?.let { parseTime(it, timingContext) },
              durationMs = element.attribute("dur")?.let { parseTime(it, timingContext) },
 -        )
-+        ).copy(colorArgb = element.inheritedColorArgb())
++        ).copy(colorArgb = element.inheritedColorArgb(styles))
      }
  
      private fun parseGenericNodes(
-@@ -523,7 +540,9 @@ object TTMLParser {
+         element: Element,
+         builder: TrackBuilder,
+         timingContext: TimingContext,
++        styles: Map<String, StyleDefinition>,
+         includeElementTiming: Boolean,
+     ) {
+         val spanChildren = element.directChildElements().filter { it.hasLocalName("span") }
+@@ -523,7 +558,9 @@ object TTMLParser {
          if (includeElementTiming && spanChildren.isEmpty() && beginMs != null) {
              val text = element.textContent.orEmpty()
              if (text.isNotEmpty()) {
 -                builder.appendSegment(RawSegment(text, beginMs, endMs, durationMs))
 +                builder.appendSegment(
-+                    RawSegment(text, beginMs, endMs, durationMs, colorArgb = element.inheritedColorArgb()),
++                    RawSegment(text, beginMs, endMs, durationMs, colorArgb = element.inheritedColorArgb(styles)),
 +                )
              }
              return
          }
-@@ -581,8 +600,8 @@ object TTMLParser {
+@@ -536,7 +573,7 @@ object TTMLParser {
+                 Node.ELEMENT_NODE -> {
+                     val child = node as Element
+                     if (child.hasLocalName("span")) {
+-                        parseGenericNodes(child, builder, timingContext, includeElementTiming = true)
++                        parseGenericNodes(child, builder, timingContext, styles, includeElementTiming = true)
+                     }
+                 }
+             }
+@@ -581,8 +618,8 @@ object TTMLParser {
              if (preliminaryEnd <= lineStart) return@mapIndexedNotNull null
  
              val preliminaryRange = TtmlTimeRange(lineStart, preliminaryEnd)
@@ -122,7 +261,7 @@ index 10d82ae..96157fd 100644
              val translations = rawLine.translations.map { resolveTrack(it, preliminaryRange) }
              val romanizations = rawLine.romanizations.map { resolveTrack(it, preliminaryRange) }
              val allTracks = sequenceOf(main) + backgrounds.asSequence() + translations.asSequence() + romanizations.asSequence()
-@@ -605,6 +624,7 @@ object TTMLParser {
+@@ -605,6 +642,7 @@ object TTMLParser {
                  translations = translations.filter { it.text.isNotBlank() },
                  romanizations = romanizations.filter { it.text.isNotBlank() },
                  agents = rawLine.agentIds.mapNotNull(agentById::get),
@@ -130,7 +269,7 @@ index 10d82ae..96157fd 100644
              )
          }
      }
-@@ -612,6 +632,7 @@ object TTMLParser {
+@@ -612,6 +650,7 @@ object TTMLParser {
      private fun resolveTrack(
          rawTrack: RawTrack,
          lineRange: TtmlTimeRange,
@@ -138,7 +277,7 @@ index 10d82ae..96157fd 100644
      ): TtmlTrack {
          val offset = determineTrackOffset(rawTrack, lineRange)
          val trackStart = rawTrack.beginMs?.plus(offset) ?: lineRange.startMs
-@@ -632,7 +653,11 @@ object TTMLParser {
+@@ -632,7 +671,11 @@ object TTMLParser {
                      } else {
                          null
                      }
@@ -151,7 +290,7 @@ index 10d82ae..96157fd 100644
              }
          val normalizedSegments =
              if (
-@@ -642,7 +667,13 @@ object TTMLParser {
+@@ -642,7 +685,13 @@ object TTMLParser {
                  (rawTrack.endMs != null || rawTrack.durationMs != null) &&
                  trackEnd > trackStart
              ) {
@@ -166,14 +305,76 @@ index 10d82ae..96157fd 100644
              } else {
                  resolved
              }
-@@ -819,6 +850,78 @@ object TTMLParser {
+@@ -819,6 +868,140 @@ object TTMLParser {
  
      private fun String.normalizedEdgeWhitespace(): String = trim { it.isWhitespace() || it == '\u00A0' }
  
 +
-+    /** tts:color (or plain color) on this element or inherited from ancestors (p/div/body/tt). */
-+    private fun Element.inheritedColorArgb(): Long? =
-+        inheritedAttribute("color")?.let(::parseColorArgb)
++    /**
++     * The head's `<style xml:id=".." tts:color=".."/>` definitions, by id.
++     * Colours may live here instead of on the spans themselves, with each
++     * span or paragraph pointing at one via `style="id"` — the shape the
++     * TTML colouring tool's style mode writes. Attribute lookup is by local
++     * name, so `xml:id`, `tts:color` and `muse:gradient` all match here.
++     */
++    private fun parseStyleDefinitions(root: Element): Map<String, StyleDefinition> =
++        root.descendantElements()
++            .filter { it.hasLocalName("style") }
++            .mapNotNull { element ->
++                val id = element.attribute("id") ?: return@mapNotNull null
++                id to StyleDefinition(
++                    colorArgb = element.attribute("color")?.let(::parseColorArgb)
++                        ?: element.attribute("gradient")?.let(::gradientFirstColorArgb),
++                    ref = element.attribute("style"),
++                )
++            }.toMap()
++
++    /**
++     * The colour a `style="id1 id2"` reference resolves to, following a
++     * definition's own reference chain until one names a colour. Later ids
++     * win over earlier ones, as in the LRCHub2 player; unknown ids and
++     * reference cycles resolve to nothing rather than failing the parse.
++     */
++    private fun styleColorArgb(
++        ref: String,
++        styles: Map<String, StyleDefinition>,
++    ): Long? {
++        var found: Long? = null
++        for (id in ref.split(WHITESPACE_REGEX)) {
++            var currentId: String? = id
++            val seen = HashSet<String>()
++            while (currentId != null && seen.add(currentId)) {
++                val definition = styles[currentId] ?: break
++                if (definition.colorArgb != null) {
++                    found = definition.colorArgb
++                    break
++                }
++                currentId = definition.ref?.split(WHITESPACE_REGEX)?.firstOrNull(String::isNotEmpty)
++            }
++        }
++        return found
++    }
++
++    /** `muse:gradient="#A,#B,angle"` flattened to its first colour. */
++    private fun gradientFirstColorArgb(value: String): Long? =
++        parseColorArgb(value.substringBefore(','))
++
++    /**
++     * This element's colour, or the nearest ancestor's (p/div/body/tt). At
++     * each level a direct `tts:color` (or plain color) wins, then a direct
++     * `muse:gradient` (first colour only), then a `style="id"` reference;
++     * only when a level names none of those does inheritance move outward.
++     */
++    private fun Element.inheritedColorArgb(styles: Map<String, StyleDefinition>): Long? {
++        var element: Element? = this
++        while (element != null) {
++            element.attribute("color")?.let(::parseColorArgb)?.let { return it }
++            element.attribute("gradient")?.let(::gradientFirstColorArgb)?.let { return it }
++            element.attribute("style")?.let { styleColorArgb(it, styles) }?.let { return it }
++            element = element.parentNode as? Element
++        }
++        return null
++    }
 +
 +    private fun parseColorArgb(rawValue: String): Long? {
 +        val value = rawValue.trim().lowercase()
@@ -245,6 +446,14 @@ index 10d82ae..96157fd 100644
      private val WHITESPACE_REGEX = Regex("\\s+")
      private val OFFSET_TIME_REGEX = Regex("""^([0-9]+(?:\.[0-9]+)?)(ms|h|m|s|f|t)$""", RegexOption.IGNORE_CASE)
      private val UNSAFE_XML_REGEX = Regex("""<!\s*(?:DOCTYPE|ENTITY)\b""", RegexOption.IGNORE_CASE)
+@@ -832,6 +1015,7 @@ object TTMLParser {
+             "itunes" to "http://music.apple.com/lyric-ttml-internal",
+             "amll" to "http://www.example.com/ns/amll",
+             "composer" to "http://composer.boidu.dev/ttml",
++            "muse" to "urn:muse:ttml",
+         )
+     private val SUPPLEMENTARY_ROLES = setOf("x-bg", "x-translation", "x-roman")
+     private val AGENT_NAME_TYPE_PRIORITY = listOf("full", "alias", "given", "family", "other")
 diff --git a/betterlyrics/src/main/kotlin/moe/koiverse/rukamori/betterlyrics/TtmlModels.kt b/betterlyrics/src/main/kotlin/moe/koiverse/rukamori/betterlyrics/TtmlModels.kt
 index e6f4dd2..637a4e3 100644
 --- a/betterlyrics/src/main/kotlin/moe/koiverse/rukamori/betterlyrics/TtmlModels.kt
@@ -265,3 +474,84 @@ index e6f4dd2..637a4e3 100644
  ) {
      val agent: TtmlAgent?
          get() = agents.firstOrNull()
+diff --git a/betterlyrics/src/test/kotlin/moe/rukamori/archivetune/betterlyrics/TTMLParserStyleColorTest.kt b/betterlyrics/src/test/kotlin/moe/rukamori/archivetune/betterlyrics/TTMLParserStyleColorTest.kt
+new file mode 100644
+index 0000000..277e733
+--- /dev/null
++++ b/betterlyrics/src/test/kotlin/moe/rukamori/archivetune/betterlyrics/TTMLParserStyleColorTest.kt
+@@ -0,0 +1,75 @@
++/*
++ * ArchiveTune (2026)
++ * © Rukamori — github.com/rukamori
++ * GPL-3.0 License | Contributors: see git history
++ * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
++ */
++package moe.rukamori.archivetune.betterlyrics
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++/**
++ * The TTML colouring tool's style mode puts colours in head `<style>`
++ * definitions and points spans/paragraphs at them with `style="id"`
++ * instead of writing `tts:color` on every span.
++ */
++class TTMLParserStyleColorTest {
++    private val styleTtml =
++        """
++        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling"
++            xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:muse="urn:muse:ttml" xml:lang="ja">
++          <head><styling>
++            <style xml:id="cFFD60A" tts:color="#FFD60A"/>
++            <style xml:id="cPlain" color="#00FF00"/>
++            <style xml:id="cAlias" style="cFFD60A"/>
++            <style xml:id="cGrad" muse:gradient="#DD1141,#0DE1BD,90"/>
++            <style xml:id="cLoopA" style="cLoopB"/>
++            <style xml:id="cLoopB" style="cLoopA"/>
++          </styling></head>
++          <body><div>
++            <p begin="1" end="2"><span begin="1" end="2" style="cFFD60A">span</span></p>
++            <p begin="3" end="4" style="cPlain"><span begin="3" end="4">para</span></p>
++            <p begin="5" end="6"><span begin="5" end="6" style="cAlias">chain</span></p>
++            <p begin="7" end="8"><span begin="7" end="8" tts:color="#123456" style="cFFD60A">direct</span></p>
++            <p begin="9" end="10"><span begin="9" end="10" style="cGrad">grad</span></p>
++            <p begin="11" end="12"><span begin="11" end="12" style="cMissing">unknown</span></p>
++            <p begin="13" end="14"><span begin="13" end="14" style="cLoopA">loop</span></p>
++            <p begin="15" end="16" tts:color="#ABCDEF"><span begin="15" end="16">plain</span></p>
++            <p begin="17" end="18" style="cFFD60A"><span begin="17" end="17.5" tts:color="#111111">inner</span> <span begin="17.5" end="18">outer</span></p>
++            <p begin="19" end="20"><span begin="19" end="20" style="cMissing cPlain">multi</span></p>
++            <p begin="21" end="22"><span begin="21" end="22">lead</span> <span ttm:role="x-bg" style="cFFD60A"><span begin="21" end="22">(bg)</span></span></p>
++          </div></body>
++        </tt>
++        """.trimIndent()
++
++    @Test
++    fun `resolves style-referenced colours on spans and paragraphs`() {
++        val lines = TTMLParser.parseTTML(styleTtml)
++        assertEquals(11, lines.size)
++        // Style ref on the span itself, and on the paragraph (inherited).
++        assertEquals(0xFFFFD60AL, lines[0].words[0].colorArgb)
++        assertEquals(0xFF00FF00L, lines[1].colorArgb)
++        assertEquals(0xFF00FF00L, lines[1].words[0].colorArgb)
++        // A definition referencing another definition.
++        assertEquals(0xFFFFD60AL, lines[2].words[0].colorArgb)
++        // Direct tts:color beats the style reference on the same span.
++        assertEquals(0xFF123456L, lines[3].words[0].colorArgb)
++        // A gradient definition flattens to its first colour.
++        assertEquals(0xFFDD1141L, lines[4].words[0].colorArgb)
++        // Unknown id and reference cycle: no colour, no crash.
++        assertNull(lines[5].words[0].colorArgb)
++        assertNull(lines[6].words[0].colorArgb)
++        // Plain direct-colour TTML is unchanged.
++        assertEquals(0xFFABCDEFL, lines[7].colorArgb)
++        assertEquals(0xFFABCDEFL, lines[7].words[0].colorArgb)
++        // Paragraph style ref is inherited, but a span's own colour wins.
++        assertEquals(0xFF111111L, lines[8].words[0].colorArgb)
++        assertEquals(0xFFFFD60AL, lines[8].words[1].colorArgb)
++        // Several ids: the later resolving one wins.
++        assertEquals(0xFF00FF00L, lines[9].words[0].colorArgb)
++        // Background vocal under a style-referenced outer span.
++        assertEquals(0xFFFFD60AL, lines[10].words.first { it.isBackground }.colorArgb)
++    }
++}
